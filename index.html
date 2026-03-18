@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Facial Recognition Demo</title>
+    <style>
+        /* neon black theme */
+        body {
+            background-color: #000;
+            color: #0ff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            text-align: center;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 {
+            text-shadow: 0 0 10px #0ff;
+        }
+        p {
+            font-size: 1.1em;
+        }
+        #videoContainer {
+            display: inline-block;
+            border: 4px solid #0ff;
+            box-shadow: 0 0 20px #0ff;
+        }
+        img {
+            display: block;
+            margin: 0 auto;
+        }
+        button {
+            background-color: #111;
+            color: #0ff;
+            border: 2px solid #0ff;
+            padding: 10px 20px;
+            font-size: 1em;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        button:hover {
+            background-color: #0ff;
+            color: #000;
+        }
+        #pseudoResult {
+            margin-left: 15px;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <h1>Facial Recognition with Privacy</h1>
+    <p>Camera feed below (faces blurred for privacy).</p>
+    <div id="videoContainer">
+        <img src="/video_feed" width="640" height="480" id="serverFeed" />
+        <div style="margin-top:12px;">
+            <video id="localVideo" width="320" height="240" autoplay playsinline style="border:2px solid #0ff; box-shadow:0 0 10px #0ff;"></video>
+            <canvas id="captureCanvas" width="320" height="240" style="display:none;"></canvas>
+        </div>
+    </div>
+        <p>
+            <button id="recognizeBtn" disabled>Register/recognize face</button>
+            <button id="captureBtn">Capture from browser camera</button>
+            <br/>
+            <label style="margin-top:10px;">
+              <input type="checkbox" id="privacyCheck" checked /> 
+              <span>Blur background (privacy)</span>
+            </label>
+            <span id="pseudoResult"></span>
+            <span id="statusText" style="margin-left:12px;color:#0ff;">initializing...</span>
+        </p>
+    <script>
+      // helper function to call recognition endpoint and display result
+      function registerFace() {
+          const btn = document.getElementById('recognizeBtn');
+          btn.disabled = true;
+          btn.textContent = 'processing...';
+          fetch('/recognize', {method: 'POST'})
+            .then(resp => {
+                console.log('recognize response status:', resp.status);
+                if (!resp.ok) {
+                    return resp.json().then(data => {
+                        throw new Error(data.error || resp.statusText);
+                    });
+                }
+                return resp.json();
+            })
+            .then(data => {
+                const display = data.pseudonym || data.status || data.error;
+                document.getElementById('pseudoResult').textContent = display;
+            })
+            .catch(err => {
+                console.error('fetch error', err);
+                document.getElementById('pseudoResult').textContent = 'error: ' + err.message;
+            })
+            .finally(() => {
+                btn.disabled = false;
+                btn.textContent = 'Register/recognize face';
+            });
+      }
+
+      document.getElementById('recognizeBtn').addEventListener('click', registerFace);
+
+      // start browser camera so user sees a prompt and can capture
+      const localVideo = document.getElementById('localVideo');
+      const captureCanvas = document.getElementById('captureCanvas');
+      const captureBtn = document.getElementById('captureBtn');
+
+      async function startLocalCamera() {
+          try {
+              const stream = await navigator.mediaDevices.getUserMedia({video: true, audio: false});
+              localVideo.srcObject = stream;
+              document.getElementById('statusText').textContent = 'local camera ready';
+          } catch (err) {
+              console.warn('camera permission denied or unavailable', err);
+              document.getElementById('statusText').textContent = 'local camera unavailable';
+          }
+      }
+
+      captureBtn.addEventListener('click', async () => {
+          // draw current video frame to canvas and POST to server
+          const ctx = captureCanvas.getContext('2d');
+          ctx.drawImage(localVideo, 0, 0, captureCanvas.width, captureCanvas.height);
+          const dataUrl = captureCanvas.toDataURL('image/jpeg');
+          document.getElementById('pseudoResult').textContent = 'sending...';
+          
+          // check if privacy blur is enabled
+          const blur_bg = document.getElementById('privacyCheck').checked;
+          
+          try {
+              const resp = await fetch('/recognize_image', {
+                  method: 'POST',
+                  headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify({image: dataUrl, blur_background: blur_bg})
+              });
+              const data = await resp.json();
+              if (!resp.ok) throw new Error(data.error || data.status || 'server error');
+              document.getElementById('pseudoResult').textContent = data.pseudonym || data.status;
+          } catch (err) {
+              console.error('capture post failed', err);
+              document.getElementById('pseudoResult').textContent = 'error: ' + err.message;
+          }
+      });
+
+      // poll server /status to enable server-based recognize button when server frame exists
+      let statusInterval = setInterval(() => {
+          fetch('/status')
+            .then(r => r.json())
+            .then(data => {
+                const statusText = document.getElementById('statusText');
+                if (data.frame_available) {
+                    document.getElementById('recognizeBtn').disabled = false;
+                    statusText.textContent = 'server ready — faces: ' + data.faces;
+                    clearInterval(statusInterval);
+                } else {
+                    statusText.textContent = 'server starting...';
+                }
+            })
+            .catch(err => {
+                console.warn('status check failed', err);
+                document.getElementById('statusText').textContent = 'server unreachable';
+            });
+      }, 700);
+
+      // start the browser camera immediately
+      startLocalCamera();
+    </script>
+</body>
+</html>
